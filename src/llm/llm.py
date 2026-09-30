@@ -11,7 +11,8 @@ class GeminiClient:
         self.llm = ChatGoogleGenerativeAI(
             model="gemini-2.5-flash",
             google_api_key=os.getenv("GEMINI_API_KEY"),
-            temperature=0.2
+            temperature=0.2,
+            thinking_budget=1024
         )
 
     def generate(self, messages, parser):

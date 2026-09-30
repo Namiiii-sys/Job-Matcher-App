@@ -61,8 +61,6 @@ class RecommendationPromptBuilder:
             Title: {job["title"]}
             Company: {job["company"]}
             Location: {job["location"]}
-            tags: {job["tags"]}
-            salary_min: {job["salary_min"]}
             Description:{job["text"]}
         """
             

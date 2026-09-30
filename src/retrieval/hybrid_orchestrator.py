@@ -3,6 +3,7 @@ from .keyword import keywordSearch
 from .Fusion import RRF
 from .reranking import CrossEncoderReranker
 from ingestion.api_client import fetch_live_jobs
+from langsmith import traceable
 
 
 #             User Query
@@ -35,6 +36,8 @@ class HybridRetriever:
         self.keyword = keywordSearch()
         self.reranker = CrossEncoderReranker()
 
+
+    @traceable(name="Live Job Retrieval")
     def search(self, query):
       
         retrieval_query = query.semantic_query

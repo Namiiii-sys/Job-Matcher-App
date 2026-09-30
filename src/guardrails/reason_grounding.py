@@ -2,9 +2,11 @@ import re
 
 import torch
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
+from langsmith import traceable
 
 
 class ReasonGroundingChecker:
+
     def __init__(
         self,
         model_name="cross-encoder/nli-deberta-v3-base",
@@ -183,39 +185,75 @@ class ReasonGroundingChecker:
         return coverage >= 0.70
 
     # ---------------------------------------------------------
-    # NLI check
+    # Batch NLI check
     # ---------------------------------------------------------
-    def _nli_check(self, claim, evidence):
+    def _nli_check_batch(self, pairs):
+        """
+        pairs:
+            List of tuples:
+            [(claim, evidence), (claim, evidence), ...]
+
+        Returns:
+            List of NLI score dictionaries in the same order.
+        """
+
+        if not pairs:
+            return []
+
+        claims = [claim for claim, evidence in pairs]
+        evidences = [evidence for claim, evidence in pairs]
+
         inputs = self.tokenizer(
-            evidence,
-            claim,
+            evidences,
+            claims,
             return_tensors="pt",
             truncation=True,
             max_length=512,
+            padding=True,
         )
 
         with torch.no_grad():
             outputs = self.model(**inputs)
 
-        probabilities = torch.softmax(outputs.logits, dim=-1)[0]
+        probabilities = torch.softmax(outputs.logits, dim=-1)
 
-        scores = {
-            self.model.config.id2label[i].lower():
-            probabilities[i].item()
-            for i in range(len(probabilities))
-        }
+        results = []
 
-        return {
-            "entailment": scores.get("entailment", 0.0),
-            "contradiction": scores.get("contradiction", 0.0),
-            "neutral": scores.get("neutral", 0.0),
-        }
+        for probability_row in probabilities:
+            scores = {
+                self.model.config.id2label[i].lower():
+                probability_row[i].item()
+                for i in range(len(probability_row))
+            }
+
+            results.append(
+                {
+                    "entailment": scores.get("entailment", 0.0),
+                    "contradiction": scores.get("contradiction", 0.0),
+                    "neutral": scores.get("neutral", 0.0),
+                }
+            )
+
+        return results
+
+    # ---------------------------------------------------------
+    # Single NLI check
+    # ---------------------------------------------------------
+    def _nli_check(self, claim, evidence):
+        """
+        Kept for compatibility with any existing code that
+        may call _nli_check directly.
+
+        Internally uses the same batching implementation.
+        """
+        return self._nli_check_batch(
+            [(claim, evidence)]
+        )[0]
 
     # ---------------------------------------------------------
     # Claim verification
     # ---------------------------------------------------------
     def _check_claim(self, claim, evidence):
-
         # First: deterministic textual/conceptual support
         if self._direct_support(claim, evidence):
             return {
@@ -238,6 +276,7 @@ class ReasonGroundingChecker:
     # ---------------------------------------------------------
     # Verify all claims against all evidence
     # ---------------------------------------------------------
+    @traceable(name="Reason Grounding")
     def verify_claims(self, claims, evidence):
 
         if not claims or not evidence:
@@ -253,61 +292,124 @@ class ReasonGroundingChecker:
 
         verified = []
 
-        for claim in claims:
+        # -----------------------------------------------------
+        # Step 1:
+        # Find claims that have direct support.
+        # These claims do not need NLI inference.
+        # -----------------------------------------------------
+        direct_supports = {}
+        nli_pairs = []
+
+        for claim_index, claim in enumerate(claims):
 
             direct_evidence = None
-            best_entailment = None
-            best_contradiction = None
 
             for evidence_item in evidence:
-
-                result = self._check_claim(
-                    claim,
-                    evidence_item
-                )
-
-                # Direct support takes priority
-                if result.get("method") == "direct":
-                    direct_evidence = result
+                if self._direct_support(claim, evidence_item):
+                    direct_evidence = evidence_item
                     break
 
-                if (
-                    best_entailment is None
-                    or result["entailment"] > best_entailment["score"]
-                ):
-                    best_entailment = {
-                        "score": result["entailment"],
-                        "evidence": evidence_item,
-                    }
+            if direct_evidence is not None:
+                direct_supports[claim_index] = direct_evidence
+                continue
 
-                if (
-                    best_contradiction is None
-                    or result["contradiction"] > best_contradiction["score"]
-                ):
-                    best_contradiction = {
-                        "score": result["contradiction"],
-                        "evidence": evidence_item,
-                    }
+            # -------------------------------------------------
+            # This claim needs NLI against every evidence item.
+            # Add every pair to one global batch.
+            # -------------------------------------------------
+            for evidence_item in evidence:
+                nli_pairs.append(
+                    (
+                        claim_index,
+                        claim,
+                        evidence_item,
+                    )
+                )
+
+        # -----------------------------------------------------
+        # Step 2:
+        # Batch all NLI pairs in ONE model forward pass.
+        # -----------------------------------------------------
+        raw_pairs = [
+            (claim, evidence_item)
+            for _, claim, evidence_item in nli_pairs
+        ]
+
+        nli_results = self._nli_check_batch(raw_pairs)
+
+        # -----------------------------------------------------
+        # Step 3:
+        # Store the best NLI result for each claim.
+        # -----------------------------------------------------
+        best_results = {}
+
+        for pair_info, result in zip(nli_pairs, nli_results):
+
+            claim_index, claim, evidence_item = pair_info
+
+            if claim_index not in best_results:
+                best_results[claim_index] = {
+                    "best_entailment": None,
+                    "best_contradiction": None,
+                }
+
+            current = best_results[claim_index]
+
+            # Best entailment
+            if (
+                current["best_entailment"] is None
+                or result["entailment"]
+                > current["best_entailment"]["score"]
+            ):
+                current["best_entailment"] = {
+                    "score": result["entailment"],
+                    "evidence": evidence_item,
+                }
+
+            # Best contradiction
+            if (
+                current["best_contradiction"] is None
+                or result["contradiction"]
+                > current["best_contradiction"]["score"]
+            ):
+                current["best_contradiction"] = {
+                    "score": result["contradiction"],
+                    "evidence": evidence_item,
+                }
+
+        # -----------------------------------------------------
+        # Step 4:
+        # Reconstruct the exact same verification logic.
+        # -----------------------------------------------------
+        for claim_index, claim in enumerate(claims):
 
             # ---------------------------------------------
             # Directly supported
             # ---------------------------------------------
-            if direct_evidence is not None:
+            if claim_index in direct_supports:
+
                 verified.append(
                     {
                         "claim": claim,
                         "status": "supported",
                         "score": 1.0,
-                        "evidence": direct_evidence["evidence"],
+                        "evidence": direct_supports[claim_index],
                     }
                 )
+
                 continue
 
             # ---------------------------------------------
             # NLI result
             # ---------------------------------------------
+            current = best_results[claim_index]
+
+            best_entailment = current["best_entailment"]
+            best_contradiction = current["best_contradiction"]
+
             if (
-                best_contradiction["score"] >= self.contradiction_threshold
+                best_contradiction["score"]
+                >= self.contradiction_threshold
                 and best_contradiction["score"]
                 > best_entailment["score"]
             ):
@@ -315,7 +417,10 @@ class ReasonGroundingChecker:
                 score = best_contradiction["score"]
                 supporting_evidence = best_contradiction["evidence"]
 
-            elif best_entailment["score"] >= self.entailment_threshold:
+            elif (
+                best_entailment["score"]
+                >= self.entailment_threshold
+            ):
                 status = "supported"
                 score = best_entailment["score"]
                 supporting_evidence = best_entailment["evidence"]

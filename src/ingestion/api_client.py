@@ -7,6 +7,7 @@ import requests
 from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 from pydantic import BaseModel
+from langsmith import traceable
 
 
 load_dotenv()
@@ -289,7 +290,7 @@ def run_fetcher():
 
     return formatted_jobs
 
-
+@traceable(name="Adzuna Fetch")
 def fetch_live_jobs(
     search_term: str,
     results_per_page: int = 50

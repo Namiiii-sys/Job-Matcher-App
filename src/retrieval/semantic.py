@@ -4,6 +4,7 @@ from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from sentence_transformers import SentenceTransformer
 import numpy as np
 from pathlib import Path
+from langsmith import traceable
 import numpy as np
 
 load_dotenv()
@@ -19,6 +20,7 @@ class SemanticRetriever:
             "sentence-transformers/all-MiniLM-L6-v2"
         )
 
+    @traceable(name="Semantic Retrieval")
     def search(
         self,
         jobs,

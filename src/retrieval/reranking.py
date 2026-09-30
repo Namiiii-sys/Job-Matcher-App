@@ -1,5 +1,6 @@
 from sentence_transformers import CrossEncoder
 from dotenv import load_dotenv
+from langsmith import traceable
 
 load_dotenv()
 
@@ -9,7 +10,8 @@ class CrossEncoderReranker:
         self.model = CrossEncoder(
             "cross-encoder/ms-marco-MiniLM-L-6-v2"
         )
-    
+
+    @traceable(name="CrossEncoder Reranking")
     def rerank(
         self,
         query : str,

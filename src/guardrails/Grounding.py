@@ -1,4 +1,5 @@
 import re
+from langsmith import traceable
 
 
 class GroundingVerifier:
@@ -401,6 +402,7 @@ class GroundingVerifier:
 
         return False
 
+    @traceable(name="Skill Grounding")
     def verify_skills(
         self,
         job: dict,

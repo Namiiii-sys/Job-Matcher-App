@@ -1,6 +1,6 @@
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 import torch
-
+from langsmith import traceable
 
 class ContextGuard:
 
@@ -71,7 +71,7 @@ class ContextGuard:
 
         return not is_malcious
     
-
+    @traceable(name="Context Guard")
     def filter_jobs(self, jobs):
         safe_jobs = []
         for job in jobs:
