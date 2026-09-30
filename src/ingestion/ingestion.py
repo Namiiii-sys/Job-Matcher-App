@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 from pathlib import Path
 import traceback
 import os
-
+from datetime import datetime, timezone 
 #               chunks
 #                 │
 #                 ▼
@@ -25,6 +25,7 @@ import os
 #                               │
 #                               ▼
 #                      Upsert into Chroma
+
 
 BASE_DIR = Path(__file__).resolve().parents[1]  
 
@@ -51,8 +52,9 @@ def Chunk_jobs(jobs):
         full_text = f"""
         Title: {job['title']}
         Company: {job['company']}
-        Remote: {job.get('remote', True)}
-        category: {", ".join(job.get("tags",[]))}
+        Remote: {job.get('remote')}
+        tags: {", ".join(job.get("tags",[]))}
+        salary_min: {job['salary_min']}
         location: {job['location']}
         Description: {job['description']}"""
         
@@ -64,13 +66,26 @@ def Chunk_jobs(jobs):
                 "id": f"{job['id']}_chunk_{i}",
                 "text": text,
                 "metadata": {
+                    # << Source >> #
+                    "source": job['source'],
+                    "source_url": job['url'],
+                    "document_type": job["document_type"],
+                    # << time >> #
+                    "ingested_at": datetime.now(timezone.utc).isoformat(),
+                    "created_at": job['created_at'],
+                    # << job >> #
                     "job_id": job['id'],
                     "title": job['title'],
                     "company": job['company'],
                     "location": job['location'],
+                    "city": job.get("city") or "",
+                    "state": job.get("state") or "",
                     "salary_min": job.get('salary_min', 0),
-                    "remote": job.get("remote", True),
-                    "tags": ", ".join(job.get("tags", []))
+                    "salary_max": job.get('salary_min', 0),
+                    "remote": job.get("remote", None),
+                    "tags": job["tags"],
+                    # << chunk >> #
+                    "chunk_index": i,
                 }
             })
     return chunks
@@ -97,20 +112,34 @@ def store_in_chroma(chunks):
         
         ids = [c["id"] for c in chunks]
         documents = [c["text"] for c in chunks]
-        metadata = [c["metadata"] for c in chunks]
+        metadatas = [c["metadata"] for c in chunks]
         print("length of documents: ",expected)
         print("Collection count: ",existing)
 
         vectors = embeddings.embed_documents(documents)
         
-        print("Before upsert")
+        # print("Before upsert")
+        # print("\nMetadata before upsert:")
+        # print(metadatas[0])
         collection.upsert(
              ids=ids,
              documents=documents,
              embeddings=vectors,
-             metadatas=metadata
+             metadatas=metadatas
         )
         print("Successfully vectorized with Gemini and saved to ChromaDB!")
+        # # ---------------- VALIDATION ----------------
+
+        # sample = collection.get(
+        #     ids=[ids[0]],
+        #     include=["metadatas", "documents"]
+        # )
+        # print("\n========== STORED CHROMA DOCUMENT ==========\n")
+        # print("Metadata:")
+        # print(sample["metadatas"][0])
+        # print("\nDocument:")
+        # print(sample["documents"][0][:400])
+        # print("\n============================================")
     except Exception as e:
         traceback.print_exc()
     
@@ -118,6 +147,7 @@ def run_ingestion():
     jobs = load_Data()
     chunks = Chunk_jobs(jobs)
     store_in_chroma(chunks)
+    
     # for i, chunk in enumerate(chunks[:10], start=1):
     #     print("=" * 80)
     #     print(f"Chunk {i}")

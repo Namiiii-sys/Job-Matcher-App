@@ -1,4 +1,4 @@
-def RRF(semantic_ids, keyword_ids,top_k=10,k=60):
+def RRF(semantic_ids, keyword_ids,top_k=15,k=60):
     scores = {}
 
     for rank, doc_id in enumerate(semantic_ids):
